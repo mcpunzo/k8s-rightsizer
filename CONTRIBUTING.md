@@ -16,6 +16,19 @@ First off, thank you for considering contributing! It's people like you that mak
 - We recommend using **minikube** to test the Job execution locally.
 - Use `make build-bin` to compile the binary.
 
+## Copilot customization
+Repository guidance is in `.github/copilot-instructions.md`, with additional
+instructions for Helm and GitHub Actions under `.github/instructions/`.
+The `kubernetes-safety-review` and `vulnerability-remediation` skills are in
+`.github/skills/`. The `CVE remediation` custom agent can be selected in a
+supported Copilot client to scan the latest `develop` with `make vulncheck`,
+fix its findings, and open a PR against `develop` after `make test` and a
+repeat `make vulncheck` both pass.
+
+The agent does not monitor scans or start automatically; human review and the
+repository's required checks still apply. Do not include private vulnerability
+details in a public PR without authorization.
+
 ## Dependabot branch updates
 The Dependabot workflow merges the PR's base branch into the Dependabot branch,
 runs `make test`, and pushes the merge only if the tests pass. It does not merge
