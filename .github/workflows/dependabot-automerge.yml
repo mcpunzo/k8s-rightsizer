@@ -1,0 +1,104 @@
+name: Update Dependabot branches
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-update-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  test-merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      tree: ${{ steps.merge.outputs.tree }}
+    steps:
+      - name: Check out Dependabot branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge the base branch
+        id: merge
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-ff --signoff -m "chore: merge base into dependabot branch" "$BASE_SHA"
+          echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Run all tests
+        run: make test
+
+  push-merge:
+    needs: test-merge
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tested head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Recreate and push the tested merge
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          TESTED_TREE: ${{ needs.test-merge.outputs.tree }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configure the DEPENDABOT_MERGE_TOKEN secret."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-ff --signoff -m "chore: merge base into dependabot branch" "$BASE_SHA"
+          if [ "$(git rev-parse HEAD^{tree})" != "$TESTED_TREE" ]; then
+            echo "::error::The recreated merge does not match the tested tree."
+            exit 1
+          fi
+
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e \
+            --arg head "$HEAD_SHA" --arg base "$BASE_SHA" \
+            --arg head_ref "$HEAD_REF" --arg base_ref "$BASE_REF" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '.state == "open" and .user.login == "dependabot[bot]" and
+             .head.sha == $head and .base.sha == $base and
+             .head.ref == $head_ref and .base.ref == $base_ref and
+             .head.repo.full_name == $repo' > /dev/null; then
+            echo "::error::Unable to validate the pull request or its branches changed."
+            exit 1
+          fi
+
+          gh auth setup-git
+          remote_base=$(git ls-remote --exit-code origin "refs/heads/$BASE_REF" | cut -f1)
+          remote_head=$(git ls-remote --exit-code origin "refs/heads/$HEAD_REF" | cut -f1)
+          if [ "$remote_base" != "$BASE_SHA" ] || [ "$remote_head" != "$HEAD_SHA" ]; then
+            echo "::error::The base or Dependabot branch changed during testing; rerun the workflow."
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            git push origin "HEAD:refs/heads/$HEAD_REF"
+          fi
